@@ -1,249 +1,40 @@
-using System;
-using System.Collections.Generic;
-using Engine;
-using Engine.Graphics;
-using Game;
-using GameEntitySystem;
-using TemplatesDatabase;
+name: Build Survivalcraft Mod
 
-namespace PackCompletoJoaoVitor
-{
-    // =========================================================================
-    // 1. CONFIGURAÇÃO CENTRAL DO MOD (DANOS E PARÂMETROS)
-    // =========================================================================
-    public static class ModConfig
-    {
-        public const float DanoPistola = 40f;
-        public const float DanoEspingarda12 = 150f;
-        public const float DanoMetralhadora = 40f;
+on:
+  push:
+    branches: [ "main", "API1.9" ]
+  workflow_dispatch:
 
-        public const float DistanciaAgressaoCacador = 14f;
-        public const float DistanciaAgressaoColonizador = 18f;
-        public const float VelocidadeMoto = 16f;
-    }
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-    // =========================================================================
-    // 2. SISTEMA DE ARMAS (PISTOLA 40, ESPINGARDA 12 150, METRALHADORA 40)
-    // =========================================================================
-    public abstract class ArmaDeFogoBaseBlock : FlatBlock
-    {
-        public abstract float DanoBase { get; }
-        public abstract float CadenciaSegundos { get; }
-        public abstract float VelocidadeProjetil { get; }
-        public abstract int ProjeteisPorDisparo { get; }
-        public abstract float Dispersao { get; }
+    steps:
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
 
-        private double m_ultimoTiroTime;
+      - name: Instalar .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
 
-        public override bool OnUse(Vector3 start, Vector3 direction, ComponentMiner componentMiner)
-        {
-            double agora = Time.FrameStartTime;
-            if (agora - m_ultimoTiroTime < CadenciaSegundos)
-                return false;
+      - name: Compilar projeto
+        run: dotnet build -c Release
 
-            m_ultimoTiroTime = agora;
-            var subsystemProjectiles = componentMiner.Project.FindSubsystem<SubsystemProjectiles>(true);
-            var subsystemAudio = componentMiner.Project.FindSubsystem<SubsystemAudio>(true);
-            var random = new Game.Random();
+      - name: Empacotar .scmod
+        run: |
+          mkdir -p dist
+          cp modinfo.json dist/
+          cp -r Content dist/
+          find bin/Release -name "*.dll" ! -name "Engine.dll" ! -name "Survivalcraft.dll" ! -name "EntitySystem.dll" -exec cp {} dist/ \;
+          cd dist && zip -r ../PackCompleto_JV.scmod .
 
-            for (int i = 0; i < ProjeteisPorDisparo; i++)
-            {
-                Vector3 dirComDispersao = direction + new Vector3(
-                    random.Float(-Dispersao, Dispersao),
-                    random.Float(-Dispersao, Dispersao),
-                    random.Float(-Dispersao, Dispersao)
-                );
-                dirComDispersao = Vector3.Normalize(dirComDispersao);
-
-                // Usa projétil de bala de mosquete (MusketBall) ajustando potência/velocidade
-                int bulletValue = Terrain.MakeBlockValue(213); // ID base do projétil de mosquete
-                Projectile proj = subsystemProjectiles.FireProjectile(
-                    bulletValue,
-                    start + dirComDispersao * 0.6f,
-                    dirComDispersao * VelocidadeProjetil,
-                    Vector3.Zero,
-                    componentMiner.ComponentCreature
-                );
-
-                if (proj != null)
-                {
-                    // Escala de dano aplicada no impacto via SubsystemArmasDanos
-                    SubsystemArmasDanos.RegistrarDanoProjetil(proj, DanoBase);
-                }
-            }
-
-            subsystemAudio.PlaySound("Audio/Items/MusketFire", 1f, random.Float(-0.1f, 0.1f), start, 15f, true);
-            return true;
-        }
-    }
-
-    public class PistolaBlock : ArmaDeFogoBaseBlock
-    {
-        public const int Index = 301;
-        public override float DanoBase => ModConfig.DanoPistola; // 40 de dano
-        public override float CadenciaSegundos => 0.35f;
-        public override float VelocidadeProjetil => 75f;
-        public override int ProjeteisPorDisparo => 1;
-        public override float Dispersao => 0.015f;
-    }
-
-    public class Espingarda12Block : ArmaDeFogoBaseBlock
-    {
-        public const int Index = 302;
-        public override float DanoBase => ModConfig.DanoEspingarda12; // 150 de dano
-        public override float CadenciaSegundos => 0.95f;
-        public override float VelocidadeProjetil => 65f;
-        public override int ProjeteisPorDisparo => 1; // 150 total concentrado (ou divida por chumbos)
-        public override float Dispersao => 0.04f;
-    }
-
-    public class MetralhadoraBlock : ArmaDeFogoBaseBlock
-    {
-        public const int Index = 303;
-        public override float DanoBase => ModConfig.DanoMetralhadora; // 40 de dano por tiro
-        public override float CadenciaSegundos => 0.10f; // Rajada rápida
-        public override float VelocidadeProjetil => 85f;
-        public override int ProjeteisPorDisparo => 1;
-        public override float Dispersao => 0.03f;
-    }
-
-    // =========================================================================
-    // 3. SUBSISTEMA DE CONTROLE DE DANO EXATO (40 / 150 / 40) E REVIDE
-    // =========================================================================
-    public class SubsystemArmasDanos : Subsystem, IUpdateable
-    {
-        private static readonly Dictionary<Projectile, float> m_danosCustomizados = new Dictionary<Projectile, float>();
-        public UpdateOrder UpdateOrder => UpdateOrder.Default;
-
-        public static void RegistrarDanoProjetil(Projectile proj, float dano)
-        {
-            if (proj != null)
-                m_danosCustomizados[proj] = dano;
-        }
-
-        public void Update(float dt)
-        {
-            var subsystemBodies = Project.FindSubsystem<SubsystemBodies>(true);
-            var paraRemover = new List<Projectile>();
-
-            foreach (var kvp in m_danosCustomizados)
-            {
-                Projectile proj = kvp.Key;
-                float dano = kvp.Value;
-
-                if (proj == null || proj.ToRemove)
-                {
-                    paraRemover.Add(proj);
-                    continue;
-                }
-
-                // Verifica colisão próxima com criaturas para aplicar o dano exato (40 ou 150)
-                var bodies = new DynamicArray<ComponentBody>();
-                subsystemBodies.FindBodiesAroundPoint(proj.Position.XZ, 1.5f, bodies);
-
-                foreach (ComponentBody body in bodies)
-                {
-                    if (body.Entity == proj.Owner?.Entity) continue;
-
-                    float dist = Vector3.Distance(body.Position + new Vector3(0, 0.9f, 0), proj.Position);
-                    if (dist < 1.1f)
-                    {
-                        var health = body.Entity.FindComponent<ComponentHealth>();
-                        if (health != null)
-                        {
-                            // No Survivalcraft, 1.0f de Health equivale a ~100-150 HP padrão;
-                            // convertemos escala para que 150 mate na hora e 40 tire ~40% da vida base.
-                            float danoNormalizado = dano / 100f;
-                            health.Injure(danoNormalizado, proj.Owner, false, "Baleado");
-
-                            // Se atingiu um colonizador, alerta todos os colonizadores próximos!
-                            var faccao = body.Entity.FindComponent<ComponentFaccaoNPC>();
-                            if (faccao != null && faccao.Tipo == TipoFaccao.Colonizador && proj.Owner != null)
-                            {
-                                ComponentFaccaoNPC.AlertarColonizadores(Project, body.Position, proj.Owner);
-                            }
-
-                            proj.ToRemove = true;
-                            paraRemover.Add(proj);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            foreach (var p in paraRemover)
-                m_danosCustomizados.Remove(p);
-        }
-    }
-
-    // =========================================================================
-    // 4. ROUPAS (MILITAR, INDÍGENA E COLONIZADOR)
-    // =========================================================================
-    public class RoupaMilitarBlock : ClothingBlock
-    {
-        public const int Index = 304;
-    }
-
-    public class RoupaIndioBlock : ClothingBlock
-    {
-        public const int Index = 305;
-    }
-
-    public class RoupaColonizadorBlock : ClothingBlock
-    {
-        public const int Index = 306;
-    }
-
-    // =========================================================================
-    // 5. IA DAS FACÇÕES (CAÇADORES, ÍNDIOS E COLONIZADORES)
-    // =========================================================================
-    public enum TipoFaccao
-    {
-        Cacador,
-        Indio,
-        Colonizador
-    }
-
-    public class ComponentFaccaoNPC : Component, IUpdateable
-    {
-        public TipoFaccao Tipo;
-        private ComponentCreature m_creature;
-        private ComponentChaseBehavior m_chase;
-        private SubsystemPlayers m_players;
-        private SubsystemBodies m_bodies;
-        private SubsystemProjectiles m_projectiles;
-        private float m_cooldownTiro;
-
-        private static readonly HashSet<ComponentCreature> m_inimigosDosColonizadores = new HashSet<ComponentCreature>();
-
-        public UpdateOrder UpdateOrder => UpdateOrder.Default;
-
-        protected override void Load(ValuesDictionary valuesDictionary, IdToEntityMap idToEntityMap)
-        {
-            m_creature = Entity.FindComponent<ComponentCreature>(true);
-            m_chase = Entity.FindComponent<ComponentChaseBehavior>();
-            m_players = Project.FindSubsystem<SubsystemPlayers>(true);
-            m_bodies = Project.FindSubsystem<SubsystemBodies>(true);
-            m_projectiles = Project.FindSubsystem<SubsystemProjectiles>(true);
-
-            string tipoStr = valuesDictionary.GetValue("TipoFaccao", "Cacador");
-            Enum.TryParse(tipoStr, out Tipo);
-        }
-
-        public static void AlertarColonizadores(Project project, Vector3 pos, ComponentCreature atacante)
-        {
-            if (atacante != null)
-                m_inimigosDosColonizadores.Add(atacante);
-        }
-
-        public void Update(float dt)
-        {
-            if (m_creature.ComponentHealth.Health <= 0f) return;
-            m_cooldownTiro -= dt;
-
-            ComponentCreature alvo = BuscarAlvo();
-            if (alvo != null)
-            {
+      - name: Enviar artefato .scmod
+        uses: actions/upload-artifact@v4
+        with:
+          name: PackCompleto_JV
+          path: PackCompleto_JV.scmod
+          {
                 m_chase?.Attack(alvo, 30f, 60f, true);
                 TentarAtirarNoAlvo(alvo);
             }
