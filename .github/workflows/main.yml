@@ -1,37 +1,17 @@
-name: Build Survivalcraft Mod
-
+name: Build mod
 on:
   push:
-    branches: [ "main", "API1.9" ]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Baixar repositorio
-        uses: actions/checkout@v4
-
-      - name: Instalar .NET SDK
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
-
-      - name: Compilar projeto
-        run: dotnet build -c Release
-
-      - name: Empacotar .scmod
-        run: |
-          mkdir -p dist
-          cp modinfo.json dist/
-          cp -r Content dist/
-          find bin/Release -name "*.dll" ! -name "Engine.dll" ! -name "Survivalcraft.dll" ! -name "EntitySystem.dll" -exec cp {} dist/ \;
-          cd dist && zip -r ../PackCompleto_JV.scmod .
-
-      - name: Enviar artefato .scmod
-        uses: actions/upload-artifact@v4
+          dotnet-version: 10.0.x
+      - run: dotnet build SurvivalcraftTemplateModForAPI/SurvivalcraftTemplateModForAPI.csproj -c Release
+      - uses: actions/upload-artifact@v4
         with:
-          name: PackCompleto_JV
-          path: PackCompleto_JV.scmod
-          
+          name: scmod
+          path: '**/*.scmod'
