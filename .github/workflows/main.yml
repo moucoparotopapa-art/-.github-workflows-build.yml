@@ -1,17 +1,42 @@
 name: Build mod
+
 on:
   push:
+    branches: [ "main", "API1.9" ]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar .NET SDK
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet build SurvivalcraftTemplateModForAPI/SurvivalcraftTemplateModForAPI.csproj -c Release
-      - uses: actions/upload-artifact@v4
+
+      - name: Compilar projeto
+        run: |
+          CSPROJ=$(find . -maxdepth 3 -name "*.csproj" | head -n 1)
+          echo "Compilando projeto: $CSPROJ"
+          dotnet build "$CSPROJ" -c Release
+
+      - name: Empacotar .scmod
+        run: |
+          mkdir -p mod_build
+          [ -f modinfo.json ] && cp modinfo.json mod_build/
+          [ -d Content ] && cp -r Content mod_build/
+          find . -path "*/bin/Release/*" -name "*.dll" ! -name "Engine.dll" ! -name "Survivalcraft.dll" ! -name "EntitySystem.dll" -exec cp {} mod_build/ \;
+          (cd mod_build && zip -r ../PackCompleto_JV.scmod .)
+
+      - name: Enviar artefato .scmod
+        uses: actions/upload-artifact@v4
         with:
           name: scmod
-          path: '**/*.scmod'
+          path: |
+            **/*.scmod
+            PackCompleto_JV.scmod
+            
